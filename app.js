@@ -1,10 +1,12 @@
 "use strict";
 const CONFIG=window.BINGO_CONFIG, missions=CONFIG.missions, $=id=>document.getElementById(id), modal=$("modal");
-const KEY="spears-bingo:"+CONFIG.eventId+":v1", methods={check:"体験",keyword:"キーワード",quiz:"クイズ",vote:"投票"};
+const KEY="spears-bingo:"+CONFIG.eventId+":v1", methods={qr:"会場QR",check:"体験",keyword:"キーワード",quiz:"クイズ",vote:"投票"};
 const LINES=[[0,1,2],[3,4,5],[6,7,8],[0,3,6],[1,4,7],[2,5,8],[0,4,8],[2,4,6]];
 let storageOK=true,raw={};
 try{raw=JSON.parse(localStorage.getItem(KEY)||"{}")||{}}catch{storageOK=false}
-let state={cardId:typeof raw.cardId==="string"?raw.cardId:"",progress:[...new Set((Array.isArray(raw.progress)?raw.progress:[]).filter(id=>missions.some(m=>m.id===id)))],votes:raw.votes&&typeof raw.votes==="object"?raw.votes:{},scannedAt:Number(raw.scannedAt)||0,claimedAt:Number(raw.claimedAt)||0};
+function decodeState(raw){return {cardId:typeof raw.cardId==="string"?raw.cardId:"",progress:[...new Set((Array.isArray(raw.progress)?raw.progress:[]).filter(id=>missions.some(m=>m.id===id)))],votes:raw.votes&&typeof raw.votes==="object"?raw.votes:{},scannedAt:Number(raw.scannedAt)||0,claimedAt:Number(raw.claimedAt)||0}}
+let state=decodeState(raw);
+function syncState(){try{let saved=localStorage.getItem(KEY);if(saved)state=decodeState(JSON.parse(saved)||{})}catch{}}
 function evaluate(progress){let active=new Set(progress),won=LINES.filter(line=>line.every(i=>active.has(missions[i].id)));return{count:missions.filter(m=>active.has(m.id)).length,won,highlight:new Set(won.flat()),all:missions.every(m=>active.has(m.id))}}
 function eligible(){return !!state.cardId&&evaluate(state.progress).won.length>=CONFIG.requiredLines}
 function id(){let a=new Uint8Array(8);crypto.getRandomValues(a);return Array.from(a,n=>n.toString(16).padStart(2,"0")).join("").toUpperCase()}
@@ -33,8 +35,16 @@ function feedback(text){$("feedback").textContent=text;$("feedback").hidden=fals
 function normalize(value){return String(value||"").normalize("NFKC").trim().toLowerCase()}
 function complete(m,selection){if(!state.cardId||state.progress.includes(m.id))return;const prev=evaluate(state.progress);state.progress.push(m.id);if(m.method==="vote")state.votes[m.id]=selection;const next=evaluate(state.progress);if(modal.open)modal.close();render();if(next.won.length>prev.won.length){celebrate();notify(next.all?"全9マス達成！":"BINGO！ "+next.won.length+"ライン達成")}else notify("ミッションクリア！")}
 function receiveQR(){
-  let params=new URLSearchParams(location.hash.slice(1)),code=params.get("claim");if(code===null)return;
+  let params=new URLSearchParams(location.hash.slice(1)),code=params.get("claim"),stamp=params.get("stamp");if(code===null&&stamp===null)return;
+  syncState();
   history.replaceState(null,"",location.pathname+location.search);
+  if(stamp!==null){
+    let mission=missions.find(m=>m.method==="qr"&&m.stamp===stamp);
+    if(!mission){notify("対象外のミッションQRです");return}
+    if(!state.cardId){notify("先にビンゴカードを取得してください");return}
+    if(state.progress.includes(mission.id)){if(modal.open)modal.close();render();notify("すでにクリアしています");return}
+    complete(mission);return
+  }
   if(code!==CONFIG.boothCode){notify("対象外のQRです");return}
   if(!eligible()){notify("ビンゴ達成後にQRを読み取ってください");return}
   if(state.claimedAt){notify("すでに引換済みです");return}
@@ -43,6 +53,8 @@ function receiveQR(){
 }
 function missionDialog(m){
   if(state.progress.includes(m.id)){openDialog("達成済み",m.label,m.place,m.detail+(m.method==="vote"?"\n投票："+(state.votes[m.id]||"済み"):""),"閉じる",()=>modal.close(),true);return}
+  if(m.method==="qr"){openDialog("会場QR",m.label,m.place,m.detail+" 会場に掲示された専用QRをスマートフォンの標準カメラで読み取り、同じブラウザで開いてください。","閉じる",()=>modal.close(),true);
+    if(CONFIG.demo){let btn=node("button","test-link","テスト用ミッションQRを読み取る");btn.onclick=()=>{location.hash="#stamp="+encodeURIComponent(m.stamp);receiveQR()};$("interaction").append(btn,node("p","small","テスト時のみ表示。現地のQRと同じ判定処理を行います。"))}return}
   if(m.method==="check"){openDialog("会場体験",m.label,m.place,m.detail,"ミッションクリア！",()=>complete(m));return}
   if(m.method==="keyword"){let input=node("input");input.type="text";input.placeholder="キーワードを入力";input.autocomplete="off";input.setAttribute("aria-label","キーワード");let confirm=()=>{if(normalize(input.value)===normalize(m.answer))complete(m);else feedback("合言葉が違います。もう一度確認してください。")};openDialog("キーワード",m.label,m.place,m.detail,"回答する",confirm);$("interaction").append(input);if(CONFIG.demo)$("interaction").append(node("div","hint","テスト用の答え："+m.demoHint));input.addEventListener("keydown",e=>{if(e.key==="Enter")confirm()});return}
   if(m.method==="quiz"||m.method==="vote"){let selection="";openDialog(methods[m.method],m.label,m.place,m.detail,m.method==="vote"?"投票する":"回答する",()=>{if(!selection)return feedback("選択肢を選んでください。");if(m.method==="quiz"&&selection!==m.answer)return feedback("不正解です。もう一度選んでください。");complete(m,selection)});m.options.forEach(opt=>{let label=node("label","option"),radio=node("input");radio.type="radio";radio.name="answer";radio.value=opt;radio.onchange=()=>{selection=opt;$("feedback").hidden=true};label.append(radio,node("span","",opt));$("interaction").append(label)})}
@@ -56,3 +68,6 @@ $("download").onclick=downloadCard;
 $("close").onclick=$("cancel").onclick=()=>modal.close();modal.addEventListener("click",e=>{if(e.target===modal)modal.close()});
 $("reset").onclick=()=>openDialog("進捗リセット","リセットしますか？","","この端末のカードを初期化します。テスト専用機能です。","リセット",()=>{state={cardId:"",progress:[],votes:{},scannedAt:0,claimedAt:0};modal.close();render();notify("リセットしました")});
 $("reset").hidden=!CONFIG.demo;render();receiveQR();window.addEventListener("hashchange",receiveQR);
+window.addEventListener("focus",()=>{syncState();render()});
+window.addEventListener("storage",e=>{if(e.key===KEY){syncState();render()}});
+window.addEventListener("pageshow",e=>{if(e.persisted){syncState();render();receiveQR()}});
